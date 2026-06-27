@@ -44,7 +44,7 @@ PRICE_COLS = {
 TUSHARE_CONFIG = {
     "token_env": "TUSHARE_TOKEN",
     "start_date": "20150101",
-    "end_date": "20260610",
+    "end_date": "20260628",
     "batch_size": 5,
     "sleep_per_batch": 0.3,
 }

@@ -30,7 +30,7 @@ def main():
 
     df = load_stock_data(
         start_date="20150101",
-        end_date="20260610",
+        end_date="20260628",
         use_cache=False,  # 强制重新下载
         fetch_aux=True,   # 获取资金流向/融资融券/北向资金/估值
     )
