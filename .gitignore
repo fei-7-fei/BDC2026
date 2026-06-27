@@ -1,0 +1,25 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Data & models (too large for git)
+data/
+models_ckpt/
+backup_v1/
+
+# Logs
+logs/
+
+# IDE / Codex
+.claude/
+.vscode/
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# Keep output directory (for result.csv)
+# output/result.csv is the submission file
+output/*
+!output/result.csv
