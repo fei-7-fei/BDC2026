@@ -58,6 +58,15 @@ def main():
     feature_cols = _get_feature_columns(df)
     logger.info(f"  特征维度: {len(feature_cols)}")
 
+    # 确保 forward_return_open 存在（兼容旧缓存）
+    if "forward_return_open" not in df.columns:
+        logger.warning("forward_return_open 不存在，使用 close 价格近似计算")
+        df = df.sort_values([CODE_COL, DATE_COL])
+        next_open = df.groupby(CODE_COL)["open"].shift(-1)
+        future_open = df.groupby(CODE_COL)["open"].shift(-FORWARD_DAYS)
+        df["forward_return_open"] = (future_open / next_open) - 1.0
+        df["forward_return_open"] = df["forward_return_open"].astype(np.float32)
+
     df = df.sort_values([CODE_COL, DATE_COL]).reset_index(drop=True)
     all_trade_dates = sorted(df[DATE_COL].unique())
     logger.info(f"  日期范围: {all_trade_dates[0].date()} ~ {all_trade_dates[-1].date()}")
@@ -117,12 +126,21 @@ def main():
 
         # 真实收益
         today_fwd = df[DATE_COL] == pred_date
-        actual_map = df.loc[today_fwd].set_index(CODE_COL)["forward_return"].to_dict()
+       actual_map = df.loc[today_fwd].set_index(CODE_COL)["forward_return_open"].to_dict()
 
-        # Top-K
+        # ---- HS300 成分股过滤 (回测使用当前成分股近似) ----
+        try:
+            from data_loader import get_current_hs300_stock_ids
+            hs300_codes = get_current_hs300_stock_ids()
+            pred_df = pred_df[pred_df[CODE_COL].isin(hs300_codes)]
+        except Exception as e:
+            logger.warning(f"HS300过滤失败({e})，跳过成分股检查")
+
+       # Top-K
         topk = pred_df.nlargest(TOP_K, "pred_score")
         s = topk["pred_score"].values
         w = np.exp(s - s.max()); w = w / w.sum()
+        w = w * PREDICT_CONFIG["max_total_weight"]
 
         for rank, (_, row) in enumerate(topk.iterrows()):
             code = str(row[CODE_COL])
@@ -150,23 +168,33 @@ def main():
 
     detail = pd.DataFrame(results).sort_values(["pred_date", "rank"]).reset_index(drop=True)
 
-    pnl = detail.groupby("pred_date").agg(
-        avg_return=("actual_return", "mean"),
-        hit_count=("actual_return", lambda x: (x > 0).sum()),
+    # 按比赛公式计算: 加权组合总收益率 R_total = Σ(wi × R_i)
+    pnl = detail.groupby("pred_date").apply(
+        lambda g: pd.Series({
+            "portfolio_return": (g["actual_return"] * g["weight"]).sum(),
+            "equal_weight_return": g["actual_return"].mean(),
+            "hit_count": (g["actual_return"] > 0).sum(),
+        })
     ).reset_index()
 
-    rets = pnl["avg_return"].dropna().values
+    rets = pnl["portfolio_return"].dropna().values
     n = len(rets)
     cum_ret = (1 + rets).prod() - 1
     peak = np.maximum.accumulate(np.cumprod(1 + rets))
     dd = np.min(np.cumprod(1 + rets) / peak - 1)
+
+    # 计算基准收益率（等权平均）
+    bench_rets = pnl["equal_weight_return"].dropna().values
+    bench_cum_ret = (1 + bench_rets).prod() - 1
 
     summary = {
         "start_date": str(detail["pred_date"].min().date()),
         "end_date": str(detail["pred_date"].max().date()),
         "n_periods": n,
         "top_k": TOP_K,
-        "cumulative_return": round(cum_ret, 4),
+        "portfolio_cumulative_return": round(cum_ret, 4),
+        "benchmark_cumulative_return": round(bench_cum_ret, 4),
+        "excess_return": round(cum_ret - bench_cum_ret, 4),
         "annualized_return": round(float(np.mean(rets) * 52), 4),
         "weekly_mean_return": round(float(np.mean(rets)), 6),
         "weekly_std_return": round(float(np.std(rets)), 6),
@@ -186,6 +214,12 @@ def main():
     logger.info("回测完成!")
     logger.info(f"  明细: {detail_path}")
     logger.info(f"  汇总: {summary_path}")
+    # 判断是否超过基准（比赛排名规则）
+    beat_benchmark = cum_ret > bench_cum_ret
+    logger.info(f"  基准累计收益: {bench_cum_ret:.4f}")
+    logger.info(f"  超额收益: {cum_ret - bench_cum_ret:.4f}")
+    logger.info(f"  超过基准: {beat_benchmark}")
+
     logger.info(f"\n--- 绩效汇总 ---")
     for k, v in summary.items():
         logger.info(f"  {k}: {v}")

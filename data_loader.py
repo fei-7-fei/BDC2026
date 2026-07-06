@@ -431,14 +431,28 @@ def build_forward_return(df: pd.DataFrame) -> pd.DataFrame:
     """
     计算未来 FORWARD_DAYS 交易日的收益率作为训练目标。
 
-    定义: forward_return = close_{t+5} / close_t - 1.0
+    训练标签: forward_return = close_{t+5} / close_t - 1.0
     使用后复权价格，收益率计算准确。
-    严格使用 groupby + shift，确保无跨股票泄露。
+
+    同时计算组合评估收益率 forward_return_open（比赛公式）:
+    R_i = (P_open(T+5) - P_open(T+1)) / P_open(T+1)
+    T = 预测日，T+1开盘买入，T+5开盘卖出
     """
     df = df.copy().sort_values([CODE_COL, DATE_COL])
+
+    # --- 训练标签: close-based forward return ---
     future_close = df.groupby(CODE_COL)["close"].shift(-FORWARD_DAYS)
     df["forward_return"] = (future_close / df["close"]) - 1.0
     df["forward_return"] = df["forward_return"].astype(np.float32)
+
+    # --- 组合评估收益率: open-based forward return (比赛公式) ---
+    # R_i = open_{t+5} / open_{t+1} - 1
+    # 预测日 T: T+1 开盘买入，T+5 开盘卖出
+    next_open = df.groupby(CODE_COL)["open"].shift(-1)
+    future_open = df.groupby(CODE_COL)["open"].shift(-FORWARD_DAYS)
+    df["forward_return_open"] = (future_open / next_open) - 1.0
+    df["forward_return_open"] = df["forward_return_open"].astype(np.float32)
+
     return df
 
 
@@ -448,7 +462,48 @@ def build_forward_return(df: pd.DataFrame) -> pd.DataFrame:
 
 def get_trade_dates(df: pd.DataFrame) -> pd.DatetimeIndex:
     """获取所有交易日（排序去重）。"""
-    return pd.DatetimeIndex(sorted(df[DATE_COL].unique()))
+   return pd.DatetimeIndex(sorted(df[DATE_COL].unique()))
+
+
+def get_current_hs300_stock_ids() -> set:
+    """
+    获取当前沪深300成分股代码集合。
+
+    用于预测/回测时过滤已调出指数的股票，确保只选择有效成分股。
+
+    Returns:
+        set of str: 6位数字股票代码，如 {'000001', '600085', ...}
+    """
+    import tushare as ts
+
+    token = os.environ.get(TUSHARE_CONFIG["token_env"], "")
+    if not token:
+        raise RuntimeError("未找到 TUSHARE_TOKEN 环境变量")
+
+    ts.set_token(token)
+    pro = ts.pro_api()
+
+    try:
+        df = pro.index_weight(
+            index_code="000300.SH",
+            start_date="20260601",
+            end_date="20260731",
+        )
+        if df is not None and len(df) > 0:
+            codes = df["con_code"].str.replace(".SZ", "").str.replace(".SH", "").str.zfill(6)
+            return set(codes.unique().tolist())
+    except Exception:
+        pass
+
+    try:
+        df = pro.hs300(start_date="20260601", end_date="20260710")
+        if df is not None and len(df) > 0:
+            codes = df["ts_code"].str.replace(".SZ", "").str.replace(".SH", "").str.zfill(6)
+            return set(codes.unique().tolist())
+    except Exception:
+        pass
+
+    raise RuntimeError("无法获取沪深300成分股列表")
 
 
 def get_weekly_prediction_dates(

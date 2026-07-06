@@ -85,12 +85,17 @@ def load_models() -> Tuple[List[AlphaNet], LightGBMStockRanker, List[str]]:
                     activation=ALPHANET_CONFIG["activation"],
                     max_seq_len=ALPHANET_CONFIG["max_seq_len"],
                 ).to(device)
-                model.load_state_dict(checkpoint["model_state_dict"])
+                try:
+                    model.load_state_dict(checkpoint["model_state_dict"])
+                except RuntimeError:
+                    logger.warning(f"  Fold {fold}: feature mismatch, skipping AlphaNet")
+                    continue
                 model.eval()
                 alphanet_models.append(model)
         logger.info(f"加载 AlphaNet: {len(alphanet_models)}/{n_folds} folds")
 
     # 加载 LightGBM
+    lgbm_model = None
     lgbm_model = None
     if model_type in ("lgbm", "ensemble"):
         lgbm_path = MODEL_DIR / "lgbm_model.pkl"
@@ -206,10 +211,20 @@ def build_portfolio(
     if min_pred_return is None:
         min_pred_return = PREDICT_CONFIG["min_pred_return"]
 
-    # 过滤极端低预测
-    pred_df = pred_df[pred_df["pred_score"] > min_pred_return]
+   # 过滤极端低预测
+   pred_df = pred_df[pred_df["pred_score"] > min_pred_return]
 
-    # 取 Top-K
+    # ---- HS300 成分股过滤 ----
+    try:
+        from data_loader import get_current_hs300_stock_ids
+        hs300_codes = get_current_hs300_stock_ids()
+        n_before = len(pred_df)
+        pred_df = pred_df[pred_df[CODE_COL].isin(hs300_codes)]
+        logger.info(f"HS300过滤: {n_before} -> {len(pred_df)} 只股票")
+    except Exception as e:
+        logger.warning(f"HS300过滤失败({e})，跳过成分股检查")
+
+   # 取 Top-K
     top_k = min(max_stocks, len(pred_df))
     top = pred_df.head(top_k).copy()
 
@@ -226,8 +241,8 @@ def build_portfolio(
         exp_s = np.exp(scores - scores.max())
         weights = exp_s / exp_s.sum()
         top["weight"] = weights * max_total_weight
-    else:
-        raise ValueError(f"不支持的权重策略: {weight_strategy}")
+   else:
+       raise ValueError(f"不支持的权重策略: {weight_strategy}")
 
     # 验证约束
     assert len(top) <= max_stocks, f"股票数 {len(top)} > {max_stocks}"

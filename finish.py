@@ -191,9 +191,20 @@ def main():
     logger.info("[6/6] Building portfolio...")
     max_stocks = PREDICT_CONFIG.get("max_stocks", 5)
     total_weight = PREDICT_CONFIG.get("max_total_weight", 1.0)
-    top_k = min(max_stocks, len(stock_codes))
+   top_k = min(max_stocks, len(stock_codes))
 
-    # Get top-K indices by combined score
+    # ---- HS300 成分股过滤 ----
+    try:
+        from data_loader import get_current_hs300_stock_ids
+        hs300_codes = get_current_hs300_stock_ids()
+        hs300_mask = np.array([str(c) in hs300_codes for c in stock_codes])
+        combined = combined[hs300_mask]
+        stock_codes = [c for i, c in enumerate(stock_codes) if hs300_mask[i]]
+        top_k = min(max_stocks, len(stock_codes))
+    except Exception as e:
+        logger.warning(f"HS300过滤失败({e})，跳过成分股检查")
+
+   # Get top-K indices by combined score
     top_indices = np.argsort(combined)[::-1][:top_k]
     top_codes = [str(stock_codes[i]) for i in top_indices]
     top_scores = combined[top_indices]
